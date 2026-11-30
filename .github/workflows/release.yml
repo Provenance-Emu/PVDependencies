@@ -4,6 +4,9 @@ name: Release XCFrameworks
 # Package.swift points at them. The same steps as the shared packages' release workflow
 # (Provenance-Emu/.github docs/xcframework-releases.md), with this repo's own build script.
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -25,10 +28,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: xcframework-release-${{ github.repository }}-${{ inputs.version }}
+  group: xcframework-${{ github.event_name }}-${{ inputs.version || github.ref }}
 
 env:
-  VERSION: ${{ inputs.version }}
+  VERSION: ${{ inputs.version || '0.0.0' }}
 
 jobs:
   build:
@@ -50,7 +53,7 @@ jobs:
           fi
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           path: package
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -68,7 +71,8 @@ jobs:
         run: |
           tools/scripts/set-binary-release.sh package/Package.swift "$VERSION" dist
           cd package && xcrun swift package dump-package > /dev/null
-      - uses: actions/upload-artifact@v4
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
         with:
           name: xcframeworks
           path: dist/
@@ -76,7 +80,7 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ !inputs.dry_run }}
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
     runs-on: ubuntu-latest
     permissions:
       contents: write
