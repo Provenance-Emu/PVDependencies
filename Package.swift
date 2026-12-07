@@ -7,7 +7,7 @@ import PackageDescription
 //
 // Depend on a version tag. The release workflow fills this in on the tagged commit only,
 // so on `main` the package has no products.
-let binaryRelease: (version: String, checksums: [String: String])? = nil
+let binaryRelease: (version: String, checksums: [String: String])? = ("1.0.2", ["SQLite": "2e7d8dad24e19279a4b7d4dfccf393c0de22c9001c9a9d84679ea0230e2cf0bd", "ZIPFoundation": "a2dcbdca38ea015e33ff45c888f4a73afcaa8628a36934805c617c8287a8910f"])
 
 let modules = (binaryRelease?.checksums ?? [:]).sorted { $0.key < $1.key }
 
