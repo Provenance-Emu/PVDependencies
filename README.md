@@ -7,7 +7,7 @@ all use, as prebuilt XCFrameworks. An app links one copy of each, and nobody com
 | Module | Upstream | Version |
 |---|---|---|
 | `ZIPFoundation` | [weichsel/ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | 0.9.20 |
-| `SQLite` | [stephencelis/SQLite.swift](https://github.com/stephencelis/SQLite.swift) | 0.16.0 |
+| `SQLite` | [stephencelis/SQLite.swift](https://github.com/stephencelis/SQLite.swift) | 0.17.0 |
 
 ```swift
 dependencies: [
