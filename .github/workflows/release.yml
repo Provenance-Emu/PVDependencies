@@ -3,6 +3,10 @@ name: Release XCFrameworks
 # Builds every library in libraries.txt as an XCFramework, then tags a commit whose
 # Package.swift points at them. The same steps as the shared packages' release workflow
 # (Provenance-Emu/.github docs/xcframework-releases.md), with this repo's own build script.
+#
+# Every merge to main releases the next patch version, five minutes after its build;
+# a newer merge takes over one that is still waiting. Merges that ship nothing (CI,
+# docs) do not release. Run it by hand for a minor or major version.
 on:
   pull_request:
   push:
@@ -28,7 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: xcframework-${{ github.event_name }}-${{ inputs.version || github.ref }}
+  # Merges get a group each, so the plan job below decides which one releases.
+  group: xcframework-${{ github.event_name }}-${{ inputs.version || (github.event_name == 'push' && github.run_id) || github.ref }}
 
 env:
   VERSION: ${{ inputs.version || '0.0.0' }}
@@ -56,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Provenance-Emu/.github
-          ref: bd805e8c4967d9bd5963281be39e2ac30bed2e8f
+          ref: 71d85c264158c5b021c4ef09ab14fccbdab9ae75
           path: tools
           persist-credentials: false
       - id: source
@@ -69,16 +74,66 @@ jobs:
         run: |
           tools/scripts/set-binary-release.sh package/Package.swift "$VERSION" dist
           python3 tools/scripts/platform-release-notes.py package dist > dist/platforms.md
-      - if: github.event_name == 'workflow_dispatch'
+      - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: xcframeworks
           path: dist/
           if-no-files-found: error
 
-  publish:
+  # Builds finish out of order. Only the newest commit on main may take over the
+  # waiting release, so an older build that finishes late cannot cancel a newer one.
+  newest:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.newest.outputs.release }}
+    steps:
+      - id: newest
+        run: |
+          tip=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Automatic release: main has moved on to $tip; that merge releases this one too" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  plan:
+    needs: newest
+    if: needs.newest.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    # A newer merge takes over an automatic release that is still waiting.
+    concurrency:
+      group: xcframework-auto-${{ github.repository }}
+      cancel-in-progress: true
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - name: Wait for further merges
+        run: sleep 300
+      - uses: actions/checkout@v4
+        with:
+          path: package
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Provenance-Emu/.github
+          ref: 71d85c264158c5b021c4ef09ab14fccbdab9ae75
+          path: tools
+          persist-credentials: false
+      - id: plan
+        run: |
+          tools/scripts/auto-release.sh plan package HEAD | tee -a "$GITHUB_OUTPUT"
+          sed -n 's/^reason=/Automatic release: /p' "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [build, plan]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+          && ((github.event_name == 'workflow_dispatch' && !inputs.dry_run) || needs.plan.outputs.release == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,7 +145,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Provenance-Emu/.github
-          ref: bd805e8c4967d9bd5963281be39e2ac30bed2e8f
+          ref: 71d85c264158c5b021c4ef09ab14fccbdab9ae75
           path: tools
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -99,18 +154,31 @@ jobs:
           path: dist
       - name: Tag a commit that points at the binaries
         shell: bash
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           cd package
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" > /dev/null; then
-            echo "Tag $VERSION already exists" >&2
-            exit 1
-          fi
-          ../tools/scripts/set-binary-release.sh Package.swift "$VERSION" ../dist
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "release: $VERSION" Package.swift
-          git tag "$VERSION"
-          git push origin "refs/tags/$VERSION"
+          source=$(git rev-parse HEAD)
+          # The remote takes a tag once. An automatic release that loses the push to
+          # another release takes the version after it.
+          for _ in 1 2 3 4 5; do
+            version="${REQUESTED:-$(../tools/scripts/auto-release.sh next-version .)}"
+            ../tools/scripts/set-binary-release.sh Package.swift "$version" ../dist
+            git commit -m "release: $version" Package.swift
+            git tag "$version"
+            if git push origin "refs/tags/$version"; then
+              echo "VERSION=$version" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            [[ -z "$REQUESTED" ]] || break
+            git tag -d "$version"
+            git reset --hard "$source"
+          done
+          echo "Could not tag $version" >&2
+          exit 1
       - name: Publish assets
         env:
           GH_TOKEN: ${{ github.token }}
